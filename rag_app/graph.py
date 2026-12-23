@@ -1,26 +1,16 @@
 
-"""LangGraph orchestration for the Local RAG application.
+"""LangGraph orchestration for the Local RAG application."""
 
-Flow:
-START
-  -> retrieve
-  -> grade_documents
-       -> relevant -> generate -> validate
-                            ^          |
-                            |          | unsupported (retry once)
-                            +----------+
-                                       |
-                                       -> fallback
-       -> not relevant -> fallback
-  -> END
-"""
-
+import os
 from typing import TypedDict, List, Any, Dict, Tuple
 from inspect import signature
+
+import streamlit as st
 
 from langchain_core.documents import Document
 from langchain_core.prompts import ChatPromptTemplate
 from langchain_ollama import ChatOllama
+from langchain_google_genai import ChatGoogleGenerativeAI
 
 from langgraph.graph import StateGraph, END
 
@@ -34,16 +24,54 @@ from rag_app.vector_store import retrieve_with_scores
 
 
 # ============================================================
-# 1. CONFIGURATION
+# 1. CONFIGURATION - LOCAL OLLAMA / CLOUD GEMINI
 # ============================================================
 
 MAX_GENERATION_ATTEMPTS = 2
 
-llm = ChatOllama(
-    model=OLLAMA_MODEL,
-    base_url=OLLAMA_BASE_URL,
-    temperature=0,
-)
+
+def get_app_setting(name, default=None):
+    """Read settings from environment variables or Streamlit secrets."""
+
+    value = os.getenv(name)
+
+    if value:
+        return value
+
+    try:
+        return st.secrets.get(name, default)
+    except Exception:
+        return default
+
+
+APP_MODE = get_app_setting("APP_MODE", "local").lower()
+
+
+def get_llm():
+    """Choose the language model based on application mode."""
+
+    if APP_MODE == "cloud":
+        api_key = get_app_setting("GOOGLE_API_KEY")
+
+        if not api_key:
+            raise RuntimeError(
+                "GOOGLE_API_KEY is missing from Streamlit secrets."
+            )
+
+        return ChatGoogleGenerativeAI(
+            model="gemini-2.5-flash",
+            google_api_key=api_key,
+            temperature=0,
+        )
+
+    return ChatOllama(
+        model=OLLAMA_MODEL,
+        base_url=OLLAMA_BASE_URL,
+        temperature=0,
+    )
+
+
+llm = get_llm()
 
 
 # ============================================================
@@ -51,30 +79,19 @@ llm = ChatOllama(
 # ============================================================
 
 class RAGState(TypedDict, total=False):
-
     question: str
-
     retrieved_documents: List[Document]
-
     retrieval_scores: List[float]
-
     is_relevant: bool
-
     answer: str
-
     sources: List[Dict[str, Any]]
-
     is_grounded: bool
-
     generation_attempts: int
 
 
 # ============================================================
 # 3. PROMPT TEMPLATES
 # ============================================================
-
-
-
 
 GRADE_PROMPT = ChatPromptTemplate.from_template(
     """
@@ -128,9 +145,6 @@ YES or NO.
 )
 
 
-
-
-
 GENERATION_PROMPT = ChatPromptTemplate.from_template(
     """
 You are a precise company policy assistant.
@@ -177,7 +191,6 @@ Instructions:
 
 18. Never substitute a related policy for a missing policy.
 
-
 Important:
 The retrieved context may contain multiple policy sections.
 Always prioritize the section that directly matches the user's question.
@@ -185,9 +198,6 @@ Always prioritize the section that directly matches the user's question.
 Provide the answer directly:
 """
 )
-
-
-
 
 
 VALIDATION_PROMPT = ChatPromptTemplate.from_template(
@@ -232,7 +242,6 @@ YES or NO.
 )
 
 
-
 # ============================================================
 # 4. HELPER FUNCTIONS
 # ============================================================
@@ -244,44 +253,21 @@ def get_document_content(documents: List[Document]) -> str:
         return ""
 
     return "\n\n".join(
-        doc.page_content for doc in documents
+        doc.page_content
+        for doc in documents
         if doc.page_content
     )
 
 
-
-'''def get_llm_decision(prompt: ChatPromptTemplate, **kwargs) -> bool:
-    """Get a YES/NO decision from the local LLM."""
-
-    formatted_prompt = prompt.format(**kwargs)
-
-    response = llm.invoke(formatted_prompt)
-    print("\n========== RAW LLM DECISION ==========")
-    print(response.content)
-    print("======================================")
-
-    decision = str(response.content).strip().upper()
-
-    print(f"[LANGGRAPH] LLM decision: {decision}")
-
-    # Read the first token to avoid accepting an unrelated YES later.
-    first_line = decision.splitlines()[0].strip()
-
-    first_token = first_line.split()[0].strip(".,:;!?") if first_line else ""
-
-    return first_token == "YES"'''
-
-
 def get_llm_decision(prompt: ChatPromptTemplate, **kwargs) -> bool:
+    """Get a YES/NO decision from the selected LLM."""
 
     formatted_prompt = prompt.format(**kwargs)
-
     response = llm.invoke(formatted_prompt)
 
     decision = str(response.content).strip().upper()
 
     print("\n========== LLM DECISION DEBUG ==========")
-    print("PROMPT TYPE:", prompt)
     print("RAW RESPONSE:", repr(response.content))
     print("NORMALIZED DECISION:", repr(decision))
     print("========================================\n")
@@ -291,7 +277,6 @@ def get_llm_decision(prompt: ChatPromptTemplate, **kwargs) -> bool:
         or decision.startswith("YES\n")
         or decision.startswith("YES.")
     )
-
 
 
 def normalize_retrieval(
@@ -305,13 +290,11 @@ def normalize_retrieval(
     if result is None:
         return documents, scores
 
-    # Format: (documents, scores)
     if isinstance(result, tuple) and len(result) == 2:
 
         docs_part, scores_part = result
 
         if isinstance(docs_part, list):
-
             if all(isinstance(doc, Document) for doc in docs_part):
                 documents = docs_part
 
@@ -323,7 +306,6 @@ def normalize_retrieval(
 
                 return documents, scores
 
-    # Format: [(Document, score), ...]
     if isinstance(result, list):
 
         for item in result:
@@ -355,7 +337,7 @@ def normalize_retrieval(
 
 
 def retrieve_documents(question: str):
-    """Call the existing retrieval function using its supported arguments."""
+    """Call the existing retrieval function."""
 
     parameters = signature(retrieve_with_scores).parameters
 
@@ -373,8 +355,6 @@ def retrieve_documents(question: str):
     result = retrieve_with_scores(question, **kwargs)
 
     return normalize_retrieval(result)
-
-
 
 
 def collect_sources(documents, scores=None):
@@ -396,7 +376,6 @@ def collect_sources(documents, scores=None):
         )
 
         page = metadata.get("page")
-
         excerpt = doc.page_content[:300]
 
         distance = (
@@ -419,7 +398,6 @@ def collect_sources(documents, scores=None):
             seen.add(key)
 
     return sources
-
 
 
 # ============================================================
@@ -456,13 +434,10 @@ def retrieve_node(state: RAGState):
 # 6. DOCUMENT RELEVANCE GRADING NODE
 # ============================================================
 
-
 def grade_documents_node(state: RAGState):
 
     question = state["question"]
-
     documents = state.get("retrieved_documents", [])
-
     scores = state.get("retrieval_scores", [])
 
     if not documents:
@@ -509,19 +484,13 @@ def grade_documents_node(state: RAGState):
 
     return {
         "is_relevant": is_relevant,
-
-        # Only relevant documents move to generation.
         "retrieved_documents": relevant_documents,
-
         "retrieval_scores": relevant_scores,
-
-        # Display only relevant sources.
         "sources": collect_sources(
             relevant_documents,
             relevant_scores,
         ),
     }
-
 
 
 # ============================================================
@@ -531,10 +500,10 @@ def grade_documents_node(state: RAGState):
 def generate_node(state: RAGState):
 
     question = state["question"]
-
     documents = state.get("retrieved_documents", [])
 
     context = get_document_content(documents)
+
     print("\n========== DEBUG: CONTEXT SENT TO LLM ==========")
     print(context)
     print("================================================\n")
@@ -553,6 +522,7 @@ def generate_node(state: RAGState):
     )
 
     response = llm.invoke(prompt)
+
     print("\n========== GENERATED ANSWER ==========")
     print(response.content)
     print("=======================================\n")
@@ -568,6 +538,7 @@ def generate_node(state: RAGState):
         "generation_attempts": attempts,
     }
 
+
 # ============================================================
 # 8. ANSWER VALIDATION NODE
 # ============================================================
@@ -575,9 +546,7 @@ def generate_node(state: RAGState):
 def validate_answer_node(state: RAGState):
 
     question = state["question"]
-
     answer = state.get("answer", "")
-
     documents = state.get("retrieved_documents", [])
 
     context = get_document_content(documents)
@@ -593,6 +562,7 @@ def validate_answer_node(state: RAGState):
         context=context,
         answer=answer,
     )
+
     print("\n========== VALIDATION DEBUG ==========")
     print("Generated answer:", state.get("answer"))
     print("Validation result:", is_grounded)
@@ -608,7 +578,6 @@ def validate_answer_node(state: RAGState):
 # ============================================================
 # 9. FALLBACK NODE
 # ============================================================
-
 
 def fallback_node(state: RAGState):
 
@@ -677,33 +646,29 @@ def build_rag_graph():
 
     workflow = StateGraph(RAGState)
 
-    # Register nodes
     workflow.add_node("retrieve", retrieve_node)
 
     workflow.add_node(
         "grade_documents",
-        grade_documents_node
+        grade_documents_node,
     )
 
     workflow.add_node("generate", generate_node)
 
     workflow.add_node(
         "validate_answer",
-        validate_answer_node
+        validate_answer_node,
     )
 
     workflow.add_node("fallback", fallback_node)
 
-    # Starting point
     workflow.set_entry_point("retrieve")
 
-    # Retrieval -> Relevance grading
     workflow.add_edge(
         "retrieve",
-        "grade_documents"
+        "grade_documents",
     )
 
-    # Conditional routing after grading
     workflow.add_conditional_edges(
         "grade_documents",
         route_after_grading,
@@ -713,13 +678,11 @@ def build_rag_graph():
         },
     )
 
-    # Generation -> Validation
     workflow.add_edge(
         "generate",
-        "validate_answer"
+        "validate_answer",
     )
 
-    # Conditional routing after validation
     workflow.add_conditional_edges(
         "validate_answer",
         route_after_validation,
@@ -730,13 +693,11 @@ def build_rag_graph():
         },
     )
 
-    # Fallback -> End
     workflow.add_edge(
         "fallback",
-        END
+        END,
     )
 
-    # Compile workflow
     return workflow.compile()
 
 
