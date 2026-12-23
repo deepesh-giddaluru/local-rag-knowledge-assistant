@@ -1,8 +1,28 @@
-.venv/
+
+# Python cache
 __pycache__/
-*.pyc
+*.py[cod]
+
+# Virtual environments
+.venv/
+.venv*/
+venv/
+
+# Environment variables and secrets
 .env
+.env.*
+!.env.example
+.streamlit/secrets.toml
+
+# ChromaDB local database
 chroma_db/
-.streamlit/
+
+# Private uploaded documents
 data/documents/*
 !data/documents/.gitkeep
+
+# IDE and system files
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
